@@ -1,0 +1,63 @@
+namespace guard
+
+pub struct Problem { message: str }
+
+pub fn require(ok: bool, message: str) fails { Problem } {
+    if !ok { fail Problem { message: message.clone() } }
+}
+
+pub fn json(raw: str) -> std.json.Value fails { Problem } {
+    std.json.Value.parse(raw) catch { _ => { fail Problem { message: "Invalid JSON" } } }
+}
+
+priv fn put(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value fails { Problem } {
+    let out = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if k != key { out.push(k, values.get(i).clone()) }
+        }
+    } else { fail Problem { message: "Expected a JSON object" } }
+    out.push(key, value)
+    out.finish()
+}
+
+pub fn add_hook(raw: str, command: str, codex: bool) -> str fails { Problem } {
+    let doc = json(raw)?
+    let arg = quote(command)
+    let handler = "{\"type\":\"command\",\"command\":$arg,\"timeout\":10}"
+    let group = "{\"matcher\":\".*\",\"hooks\":[$handler]}"
+    if !codex {
+        let entry = json("{\"SessionStart\":[$handler],\"PreToolUse\":[$group]}")?
+        if doc.get_view("t3-pr-review").is_some() {
+            require(field(doc, "t3-pr-review") == entry, "Conflicting Antigravity guard")?
+            return raw.clone()
+        }
+        return put(doc, "t3-pr-review", entry)?.encode()
+    }
+    let hooks = doc.get("hooks") ?? json("{}")?
+    let list = hooks.get("PreToolUse") ?? json("[]")?
+    require(list.is_array(), "Expected an array of Codex hooks")?
+    let entries: Vec<str> = []
+    for i in 0..list.len() {
+        let previous = list.at(i) ?? std.json.Value.Null
+        if previous == json(group)? { return raw.clone() }
+        let existing = previous.encode()
+        require(!existing.contains("pr-guard/pre-tool.mjs") && !existing.contains("review-guard"), "Conflicting Codex guard")?
+        entries.push(existing)
+    }
+    entries.push(group)
+    let merged = std.text.join(entries, ",")
+    let updated = put(hooks, "PreToolUse", json("[$merged]")?)?
+    put(doc, "hooks", updated)?.encode()
+}
+
+test "merge hooks once and keep other settings" {
+    let base = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"existing\"}]},\"other\":true}"
+    let merged = add_hook(base, "exe codex", true)?
+    assert merged.contains("existing") && merged.contains("other")
+    assert merged == add_hook(merged, "exe codex", true)?
+    let t3 = add_hook("{\"other\":{}}", "exe t3", false)?
+    assert t3.contains("other")
+    assert t3 == add_hook(t3, "exe t3", false)?
+}

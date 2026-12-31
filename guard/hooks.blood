@@ -1,0 +1,62 @@
+namespace guard
+
+pub fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? std.json.Value.Null
+}
+
+pub fn string_field(obj: std.json.Value, key: str) -> str {
+    field(obj, key).as_str() ?? ""
+}
+
+pub fn quote(text: str) -> str { std.json.encode(text) }
+
+pub fn deny(mode: str) -> str {
+    let reason = quote(DENIED)
+    match mode {
+        "codex" => "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":$reason}}",
+        "t3" => "{\"decision\":\"deny\",\"reason\":$reason}",
+        _ => "deny",
+    }
+}
+
+pub fn hook(mode: str, raw: str, instructions: str) -> str {
+    let event = std.json.Value.parse(raw) catch { std.json.Bad { .. } => { return deny(mode) } }
+    if mode == "t3" && string_field(event, "hookEventName") == "SessionStart" {
+        let message = quote(instructions)
+        return "{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":$message}}]}"
+    }
+    let (tool, args) = match mode {
+        "codex" => (string_field(event, "tool_name"), field(event, "tool_input")),
+        "t3" => {
+            let call = field(event, "toolCall")
+            (string_field(call, "name"), field(call, "args"))
+        },
+        _ => (string_field(event, "tool"), field(event, "input")),
+    }
+    if tool.is_empty() || args.is_null() { return deny(mode) }
+    let text = args.as_str() ?? args.encode()
+    if blocked(tool, text) { return deny(mode) }
+    if mode == "opencode" { "allow" } else { "{}" }
+}
+
+pub fn run_hook(mode: str, home: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(16777216) catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.write_out(deny(mode))?; return }
+    }
+    let raw = input.to_str() ?? ""
+    let rules = if mode == "t3" {
+        std.sys.Fs.read_text(std.path.join(home, ".review-skill/PR.md")) ?? DENIED
+    } else { "" }
+    std.sys.Stdio.write_out(hook(mode, raw, rules))?
+}
+
+test "provider protocols and malformed input" {
+    let codex = hook("codex", "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create\"}}", "")
+    assert codex.contains("permissionDecisionReason")
+    assert hook("codex", "{}", "") == deny("codex")
+    assert hook("codex", "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git status\"}}", "") == "{}"
+    assert hook("t3", "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"gh pr create\"}}}", "") == deny("t3")
+    assert hook("t3", "{\"hookEventName\":\"SessionStart\"}", "policy").contains("policy")
+    assert hook("opencode", "{\"tool\":\"shell\",\"input\":\"git status\"}", "") == "allow"
+    assert hook("opencode", "bad", "") == "deny"
+}

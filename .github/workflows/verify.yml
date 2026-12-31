@@ -1,7 +1,6 @@
 name: Verify review setup
 on:
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -10,24 +9,37 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - name: Verify one-step setup in an isolated home
+      - name: Install pinned Blood release for this runner
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "review skill home"
-          New-Item -ItemType Directory -Force "$root/.t3/userdata/providers/antigravity/test/config" | Out-Null
-          $env:USERPROFILE = $root
-          $env:HOME = $root
-          if ((node -p "require('os').homedir()") -ne $root) { throw "Unexpected user home" }
-          node setup.mjs --auto
-          if ($LASTEXITCODE) { throw "Installation failed" }
-          node setup.mjs --check
+          $archive = Join-Path $env:RUNNER_TEMP 'blood.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'blood-tools'
+          Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') {
+            throw 'Blood release checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          Add-Content $env:GITHUB_PATH "$root/bin"
+          clang --version
+          lld-link --version
+      - name: Run Blood checks and build the executable
+        working-directory: guard
+        run: |
+          blood --version
+          blood pkg fetch
+          if ($LASTEXITCODE) { throw 'Dependency fetch failed' }
+          blood check
+          if ($LASTEXITCODE) { throw 'Check failed' }
+          blood lint
+          if ($LASTEXITCODE) { throw 'Lint failed' }
+          blood test --engine native
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          blood build -o review-guard.exe
+      - name: Exercise provider integrations
+        shell: pwsh
+        run: ./tests/providers.ps1

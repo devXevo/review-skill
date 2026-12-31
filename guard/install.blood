@@ -1,0 +1,146 @@
+namespace guard
+
+priv struct Change {
+    file: str
+    previous: str
+    content: str
+    existed: bool
+}
+
+pub fn executable() -> str {
+    if std.os.target() is .Windows { "review-guard.exe" } else { "review-guard" }
+}
+
+priv fn check_path(path: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let part = path.clone()
+    while !part.is_empty() {
+        if std.sys.Fs.exists(part)? {
+            let kind = std.sys.Fs.lstat(part)?.kind
+            require(kind == .Dir || kind == .File, "Refusing link or special file: $part")?
+        }
+        let parent = std.path.parent(part) ?? ""
+        if part == parent { break }
+        part = parent
+    }
+}
+
+priv fn read_existing(file: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    check_path(file)?
+    if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
+}
+
+priv fn plan(mut changes: Vec<Change>, file: str, content: str, merge: bool)
+needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let old = read_existing(file)?
+    if old.replace("\r\n", "\n").trim() == content.replace("\r\n", "\n").trim() { return }
+    require(merge || old.is_empty(), "Existing file differs: $file")?
+    changes.push(Change { file: file.clone(), previous: old, content: content.clone(), existed: std.sys.Fs.exists(file)? })
+}
+
+priv fn skill(mut changes: Vec<Change>, folder: str)
+needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let dest = std.path.join(folder, "skills/coderabbit-review")
+    plan(mut changes, std.path.join(dest, "SKILL.md"), std.sys.Fs.read_text("coderabbit-review/SKILL.md")?, false)?
+    for item in std.sys.Fs.list("coderabbit-review/references")? {
+        if item.kind == .File && item.name.ends_with(".md") {
+            let rel = std.path.join("references", item.name)
+            plan(mut changes, std.path.join(dest, rel), std.sys.Fs.read_text(std.path.join("coderabbit-review", rel))?, false)?
+        }
+    }
+}
+
+priv fn config(mut changes: Vec<Change>, dir: str, command: str, codex: bool)
+needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let path = std.path.join(dir, "hooks.json")
+    let old = read_existing(path)?
+    let merged = add_hook(if old.trim().is_empty() { "{}" } else { old }, command, codex)?
+    plan(mut changes, path, merged, true)?
+}
+
+priv fn rules(mut changes: Vec<Change>, dir: str, source: str)
+needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let path = std.path.join(dir, "AGENTS.md")
+    let old = read_existing(path)?
+    let text = std.sys.Fs.read_text(source)?.replace("\r\n", "\n").trim()
+    if !old.replace("\r\n", "\n").contains(text) {
+        require(!old.contains("reviewed-pr.cjs"), "Migrate the earlier review rules before installing: $path")?
+        plan(mut changes, path, "$old\n\n$text\n", true)?
+    }
+    skill(mut changes, dir)?
+}
+
+priv fn build_plan(home: str, bin: str) -> Vec<Change>
+needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError, std.Malformed } {
+    let changes: Vec<Change> = []
+    let codex = std.path.join(home, ".codex")
+    let opencode = std.path.join(home, ".config/opencode")
+    rules(mut changes, codex, "codex/PR.md")?
+    rules(mut changes, opencode, "opencode/PR.md")?
+    plan(mut changes, std.path.join(home, ".review-skill/PR.md"), std.sys.Fs.read_text("codex/PR.md")?, false)?
+    plan(mut changes, std.path.join(codex, "rules/pr-guard.rules"), std.sys.Fs.read_text("codex/pr-guard.rules")?, false)?
+    plan(mut changes, std.path.join(opencode, "plugins/reviewed-pr-guard/index.ts"), std.sys.Fs.read_text("opencode/index.ts")?, false)?
+    let path = bin.replace("\\", "/")
+    let win = std.os.target() is .Windows
+    let prefix = if win { "& " } else { "" }
+    config(mut changes, codex, "$prefix\"$path\" codex", true)?
+    let profiles = std.path.join(home, ".t3/userdata/providers/antigravity")
+    let count: u64 = 0
+    if std.sys.Fs.exists(profiles)? {
+        check_path(profiles)?
+        for item in std.sys.Fs.list(profiles)? {
+            let folder = std.path.join(std.path.join(profiles, item.name), "config")
+            if item.kind == .Dir && std.sys.Fs.exists(folder)? {
+                let call = if win { "call " } else { "" }
+                config(mut changes, folder, "$call\"$path\" t3", false)?
+                count += 1
+            }
+        }
+    }
+    if count == 0 { std.sys.Stdio.eprintln("No T3 Antigravity profiles. Initialize a profile and rerun setup if needed.") }
+    changes
+}
+
+pub fn install(home: str, apply: bool) -> u64
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+fails { Problem, std.sys.IoError, std.Malformed } {
+    require(!home.is_empty() && !matches(r"[\x22\x24%!\x60\r\n]", home), "Unsupported character in home path")?
+    let dir = std.path.join(home, ".review-skill")
+    let bin = std.path.join(dir, executable())
+    check_path(bin)?
+    let source = std.sys.Process.self_path()?
+    let copy = !std.sys.Fs.exists(bin)? || std.sys.Fs.read(source)? != std.sys.Fs.read(bin)?
+    let changes = build_plan(home, bin)?
+    let stamp = std.sys.Clock.wall().ns
+    let backup = std.path.join(home, ".review-skill-backups/$stamp")
+    check_path(backup)?
+    let count = changes.len()
+    if copy {
+        std.sys.Stdio.write_out("Binary $bin\n")?
+        count += 1
+        if apply {
+            std.sys.Fs.make_dir_all(dir)?
+            if std.sys.Fs.exists(bin)? {
+                std.sys.Fs.make_dir_all(backup)?
+                let _ = std.sys.Fs.copy_file(bin, std.path.join(backup, executable()))?
+            }
+            let _ = std.sys.Fs.copy_file(source, bin)?
+        }
+    }
+    for i in 0..changes.len() {
+        let item = changes[i]
+        let file = item.file
+        std.sys.Stdio.write_out("Config $file\n")?
+        if apply {
+            require(std.sys.Fs.exists(file)? == item.existed && read_existing(file)? == item.previous, "File changed during setup: $file")?
+            if item.existed {
+                let dest = std.path.join(backup, "$i.bak")
+                std.sys.Fs.make_dir_all(backup)?
+                let _ = std.sys.Fs.copy_file(file, dest)?
+                std.sys.Stdio.write_out("Backup $dest\n")?
+            }
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? dir)?
+            std.sys.Fs.write_atomic(file, item.content)?
+        }
+    }
+    count
+}
