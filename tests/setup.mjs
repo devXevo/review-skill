@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import {spawnSync} from 'node:child_process'
 import {install} from '../setup.mjs'
+import {verify} from '../verify.mjs'
 
 const home=fs.mkdtempSync(path.join(os.tmpdir(),'review skill test '))
 const repo=path.join(home,'fixture')
@@ -27,6 +28,7 @@ try {
   assert.equal(read(path.join(open,'AGENTS.md')),'Keep my instructions.\n')
   install(home,true)
   assert.equal(install(home),0)
+  await verify(home)
   for(const dir of [codex,open]) assert.ok(read(path.join(dir,'AGENTS.md')).startsWith('Keep my instructions.\n'))
   assert.equal(json(codex).hooks.PreToolUse[0].matcher,'existing')
   assert.ok(json(profile).existing)

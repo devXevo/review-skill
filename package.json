@@ -1,0 +1,12 @@
+{
+  "name": "review-skill",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node tests/setup.mjs",
+    "setup": "node setup.mjs --auto"
+  }
+}

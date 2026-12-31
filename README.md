@@ -2,15 +2,23 @@
 
 Install the same PR workflow for Codex, OpenCode v2 and T3 Code on another laptop. The installer runs locally using Node.js built-ins. It does not install software, transfer logins, change GitHub settings, push commits or open PRs.
 
-## Give this to your agent
+## One-step setup for agents
 
-> Clone https://github.com/devXevo/review-skill.git in a separate directory. Read README.md and AGENTS.md. Inspect the installer and guards, run the tests and preview. Install the review workflow globally for my user, preserving all existing settings. Verify the installed files and run harmless blocking tests in fresh sessions for each available provider. Tell me about missing prerequisites, the Codex trust step, untested providers and any blocked checks. Do not bypass hook trust, push code or create a PR during setup.
+If your task is to set up this repository, follow [AGENTS.md](AGENTS.md). Clone the linked revision in its own directory, review the installer and run this command from the clone.
+
+```sh
+node setup.mjs --auto
+```
+
+This tests the installer in a temporary home, previews and applies the global configuration, checks that a second run would change nothing and probes the installed handlers. It never runs a real publication. Missing T3 profiles are reported separately. A passing handler test does not establish that a client loaded the hook.
+
+You can share this repository link with an agent. If it needs an explicit action, send **Install and verify this** with the link. Opening the page or cloning alone does not run code.
 
 ## Setup
 
 Use Node.js 22 or newer, Git, npm and the authenticated CodeRabbit CLI. Use a trusted Git credential helper for GitHub HTTPS with permission to create pull requests. The publisher expects CodeRabbit at `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe` on Windows or `~/.local/bin/coderabbit` on Unix. Windows PowerShell is tested. Unix support is unverified.
 
-Initialize your T3 Antigravity profile first if you use it. Run these commands in the clone.
+Initialize your T3 Antigravity profile first if you use it. To run individual steps instead of automatic setup, use these commands in the clone.
 
 ```sh
 node tests/setup.mjs
