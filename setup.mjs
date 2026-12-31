@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+import { verify } from './verify.mjs'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const read = p => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')
@@ -106,12 +108,22 @@ export function install(home, apply=false) {
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const mode=process.argv[2] || '--preview'
-  if(!['--preview','--apply','--check'].includes(mode)||process.argv.length>3) throw Error('Usage: node setup.mjs [--preview|--apply|--check]')
+  if(!['--preview','--apply','--check','--auto'].includes(mode)||process.argv.length>3) throw Error('Usage: node setup.mjs [--preview|--apply|--check|--auto]')
   const home=os.homedir()
   for(const [key,expected] of Object.entries({CODEX_HOME:path.join(home,'.codex'),OPENCODE_CONFIG_DIR:path.join(home,'.config/opencode'),XDG_CONFIG_HOME:path.join(home,'.config'),T3CODE_HOME:path.join(home,'.t3')})){
     if(process.env[key] && path.resolve(process.env[key])!==path.resolve(expected)) throw Error('Custom '+key+' detected. Review paths before installing.')
   }
-  const count=install(home,mode==='--apply')
-  if(mode==='--check' && count) process.exitCode=1
-  console.log(count,'file changes. Review the Codex hook in /hooks and restart provider sessions.')
+  if(mode==='--auto'){
+    if(Number(process.versions.node.split('.')[0]) < 22) throw Error('Node 22 or later is required')
+    execFileSync(process.execPath,['tests/setup.mjs'],{cwd:root,stdio:'inherit'})
+    install(home,false)
+    const count=install(home,true)
+    if(install(home,false)!==0) throw Error('Installation differs from the planned files')
+    await verify(home)
+    console.log(count,'files changed. Review the Codex hook in /hooks and restart provider sessions.')
+  } else {
+    const count=install(home,mode==='--apply')
+    if(mode==='--check' && count) process.exitCode=1
+    console.log(count,'file changes. Review the Codex hook in /hooks and restart provider sessions.')
+  }
 }

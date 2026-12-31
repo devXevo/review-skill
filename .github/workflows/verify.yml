@@ -1,0 +1,33 @@
+name: Verify review setup
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Verify one-step setup in an isolated home
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "review skill home"
+          New-Item -ItemType Directory -Force "$root/.t3/userdata/providers/antigravity/test/config" | Out-Null
+          $env:USERPROFILE = $root
+          $env:HOME = $root
+          if ((node -p "require('os').homedir()") -ne $root) { throw "Unexpected user home" }
+          node setup.mjs --auto
+          if ($LASTEXITCODE) { throw "Installation failed" }
+          node setup.mjs --check
