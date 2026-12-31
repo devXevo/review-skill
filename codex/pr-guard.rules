@@ -1,0 +1,4 @@
+prefix_rule(pattern = [["gh","gh.exe"],"pr","create"], decision = "forbidden", justification = "Use the reviewed-pr.cjs workflow in global AGENTS.md")
+prefix_rule(pattern = [["glab","glab.exe"],"mr","create"], decision = "forbidden", justification = "Use the reviewed-pr.cjs workflow in global AGENTS.md")
+prefix_rule(pattern = [["hub","hub.exe"],"pull-request"], decision = "forbidden", justification = "Use the reviewed-pr.cjs workflow in global AGENTS.md")
+prefix_rule(pattern = [["az","az.exe"],"repos","pr","create"], decision = "forbidden", justification = "Use the reviewed-pr.cjs workflow in global AGENTS.md")
