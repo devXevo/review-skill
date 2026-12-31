@@ -1,0 +1,48 @@
+namespace guard
+
+/// Resolve executables through PATH without looking in the repository.
+pub fn locate(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let .Some(path) = std.sys.which(name, .BinaryOnly) else {
+        fail Problem { message: "Executable missing: $name" }
+    }
+    path.clone()
+}
+
+pub fn execute(program: str, args: Vec<str>, input: str, quiet: bool) -> str
+needs { std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.timeout_ns = 1800000000000
+    let out = if input.is_empty() {
+        std.sys.Process.run_status(command)?
+    } else {
+        let child = std.sys.spawn_stdin(command)?
+        child.write_all(input) catch {
+            err => {
+                child.abort()
+                fail err
+            }
+        }
+        child.close()?
+    }
+    if out.status != (std.sys.Exit.Code { code: 0 }) || out.timed_out {
+        if !quiet { std.sys.Stdio.eprintln(out.stderr); std.sys.Stdio.eprintln(out.stdout) }
+        fail Problem { message: "Command failed or timed out: $program" }
+    }
+    out.stdout.clone()
+}
+
+pub fn verify(home: str) needs { std.sys.Process, std.sys.Stdio }
+fails { Problem, std.sys.IoError } {
+    let exe = std.path.join(std.path.join(home, ".review-skill"), executable())
+    let codex = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create\"}}"
+    let t3 = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"gh pr create\"}}}"
+    let oc = "{\"tool\":\"shell\",\"input\":\"gh pr create\"}"
+    for (mode, payload) in [("codex", codex), ("t3", t3), ("opencode", oc)] {
+        let no = execute(exe, [mode.clone()], payload, false)?
+        require(no.trim() == deny(mode), "$mode did not reject PR creation")?
+        let yes = execute(exe, [mode.clone()], payload.replace("gh pr create", "git status"), false)?
+        require(yes.trim() == if mode == "opencode" { "allow" } else { "{}" }, "$mode rejected git status")?
+        std.sys.Stdio.write_out("PASS: $mode protocol\n")?
+    }
+}

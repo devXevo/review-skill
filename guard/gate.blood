@@ -1,0 +1,91 @@
+namespace guard
+
+/// Test layers replace external processes, including the only GitHub write.
+pub service Runner {
+    fn run(tool: str, args: Vec<str>, input: str) -> str fails { Problem, std.sys.IoError }
+}
+
+pub layer Local: Runner needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    fn run(tool: str, args: Vec<str>, input: str) -> str fails { Problem, std.sys.IoError } {
+        let win = std.os.target() is .Windows
+        let private_io = !input.is_empty() || tool == "coderabbit"
+        if tool == "npm" && win {
+            let node = locate("node")?
+            let script = std.path.join(std.path.parent(node) ?? "", "node_modules/npm/bin/npm-cli.js")
+            require(std.sys.Fs.exists(script)?, "npm CLI missing next to Node")?
+            return execute(node, [script, "run", args[1].clone()], "", false)?
+        }
+        let program = if tool == "coderabbit" {
+            let home = std.sys.home_dir() ?? ""
+            let local = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? std.path.join(home, "AppData/Local")
+            if win { std.path.join(local, "Programs/coderabbit/coderabbit.exe") }
+            else { std.path.join(home, ".local/bin/coderabbit") }
+        } else { locate(tool)? }
+        execute(program, args, input, private_io)?
+    }
+}
+
+priv fn git(args: Vec<str>) -> str needs { Runner } fails { Problem, std.sys.IoError } {
+    Runner.run("git", args, "")?.trim()
+}
+
+pub struct Revision {
+    branch: str
+    url: str
+    head: str
+    base: str
+}
+
+priv fn snapshot(branch: str) -> Revision needs { Runner } fails { Problem, std.sys.IoError } {
+    require(git(["branch", "--show-current"])? == branch, "Wrong source branch")?
+    require(git(["status", "--porcelain"])? == "", "Dirty worktree")?
+    let head = git(["rev-parse", "HEAD"])?
+    let url = git(["remote", "get-url", "origin"])?
+    let _ = repository(url)?
+    let _ = git(["fetch", "--no-tags", "origin", "development"])?
+    let base = git(["rev-parse", "FETCH_HEAD"])?
+    let remote = git(["ls-remote", "--refs", "origin", "refs/heads/$branch"])?
+    require(remote == "$head\trefs/heads/$branch", "Push the exact source commit before publication")?
+    Revision { branch: branch.clone(), url, head, base }
+}
+
+priv fn unchanged(rev: Revision) needs { Runner } fails { Problem, std.sys.IoError } {
+    let now = snapshot(rev.branch)?
+    require(now.head == rev.head && now.url == rev.url && now.base == rev.base, "Source, origin or development changed")?
+}
+
+pub fn publish(branch: str, title: str, body: str)
+needs { Runner, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError, std.Malformed } {
+    let lower = std.text.ascii_lower_str(branch)
+    require(!branch.is_empty() && !branch.starts_with("-") && lower != "main" && lower != "development" && lower != "head", "Expected a feature branch")?
+    require(!title.trim().is_empty() && !body.trim().is_empty(), "Title and description are required")?
+    require(git(["rev-parse", "--show-prefix"])?.is_empty(), "Run at the repository root")?
+    let rev = snapshot(branch)?
+    let base = git(["merge-base", "HEAD", rev.base.clone()])?
+    let _ = git(["diff", "--check", base.clone(), "HEAD"])?
+    let raw = Runner.run("git", ["diff", "--name-only", "-z", base.clone(), "HEAD"], "")?
+    let files: Vec<str> = []
+    for file in raw.split("\0") {
+        if !file.is_empty() { files.push(file.clone()) }
+    }
+    require(!files.is_empty(), "Empty PR")?
+    require(std.sys.Fs.exists("package-lock.json")?, "No npm lockfile")?
+    for lock in ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"] {
+        require(!std.sys.Fs.exists(lock)?, "Unsupported package manager")?
+    }
+    for script in script_names(std.sys.Fs.read_text("package.json")?)? {
+        std.sys.Stdio.write_out("Checking npm run $script\n")?
+        let _ = Runner.run("npm", ["run", script.clone()], "")?
+    }
+    unchanged(rev)?
+    let auth = json(Runner.run("coderabbit", ["auth", "status", "--agent"], "")?)?
+    require(field(auth, "authenticated").as_bool() == .Some(true), "CodeRabbit authentication required")?
+    let head = rev.head
+    std.sys.Stdio.write_out("Reviewing $head against $base\n")?
+    let report = Runner.run("coderabbit", ["review", "--agent", "--committed", "--base-commit", base.clone()], "")?
+    std.sys.Stdio.write_out("$report\n")?
+    review_result(report, files)?
+    unchanged(rev)?
+    let repo = repository(rev.url)?
+    create_pr(repo, rev, title, body)?
+}

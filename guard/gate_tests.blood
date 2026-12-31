@@ -1,0 +1,68 @@
+namespace guard
+
+priv layer Fake(move fault: str): Runner {
+    fn run(tool: str, args: Vec<str>, input: str) -> str fails { Problem } {
+        let op = args[0]
+        if tool == "git" {
+            return match op {
+                "rev-parse" => match args[1] {
+                    "HEAD" => "sha",
+                    "FETCH_HEAD" => "tip",
+                    _ => "",
+                },
+                "branch" => "feature/test",
+                "remote" => "https://github.com/example/test.git",
+                "status" => if fault == "dirty" { " M a" } else { "" },
+                "fetch" => { assert args[3] == "development"; "" },
+                "ls-remote" => if fault == "stale" { "old" } else { "sha\trefs/heads/feature/test" },
+                "merge-base" => "base",
+                "diff" => if args[1] == "--check" { "" } else { "a\0" },
+                "credential" => "password=test-only\n",
+                _ => { fail Problem { message: "Unexpected git command" } },
+            }
+        }
+        if tool == "npm" {
+            require(args[1] != fault, "check failed")?
+            return ""
+        }
+        if tool == "coderabbit" {
+            if op == "auth" {
+                return if fault == "auth" { "{}" } else { "{\"authenticated\":true}" }
+            }
+            assert args == ["review", "--agent", "--committed", "--base-commit", "base"]
+            let clean = "{\"type\":\"complete\",\"status\":\"review_completed\",\"outcome\":\"completed\",\"findings\":0,\"reviewedFiles\":[\"a\"]}"
+            return match fault {
+                "badjson" => "oops",
+                "missing" => clean.replace("[\"a\"]", "[]"),
+                "skipped" => clean.replace("review_completed", "review_skipped"),
+                "finding" => clean.replace(":0", ":1"),
+                _ => clean.clone(),
+            }
+        }
+        assert tool == "curl"
+        assert input.contains("Bearer test-only")
+        let url = args[args.len() - 1]
+        if url.ends_with("/feature/test") { return "{\"object\":{\"sha\":\"sha\"}}" }
+        if url.ends_with("/development") {
+            return if fault == "moved" { "{}" } else { "{\"object\":{\"sha\":\"tip\"}}" }
+        }
+        assert fault == "clean"
+        assert url == "https://api.github.com/repos/example/test/pulls"
+        assert input.contains("development")
+        "{\"html_url\":\"https://github.com/example/test/pull/1\",\"head\":{\"sha\":\"sha\"},\"base\":{\"sha\":\"tip\"}}"
+    }
+}
+
+test "ten failure paths never reach publication and only clean review may post" {
+    for fault in ["lint", "build", "dirty", "skipped", "finding", "missing", "auth", "stale", "moved", "badjson", "clean"] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, Fake(fault.clone()) } {
+            std.sys.write_text("package.json", "{\"scripts\":{\"lint\":\"eslint\",\"build\":\"build\"}}")?
+            std.sys.write_text("package-lock.json", "{}")?
+            let success = try {
+                publish("feature/test", "title", "body")?
+                true
+            } catch { Problem { .. } => false, _ => ? }
+            assert success == (fault == "clean")
+        }
+    }
+}

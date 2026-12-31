@@ -1,0 +1,71 @@
+namespace guard
+
+priv struct Client {
+    repo: str
+    token: str
+}
+
+@derive(std.Json)
+priv struct PullRequest {
+    head: str
+    base: str
+    title: str
+    body: str
+}
+
+priv fn credentials(repo: str) -> str needs { Runner } fails { Problem, std.sys.IoError } {
+    let input = "protocol=https\nhost=github.com\npath=$repo\n\n"
+    let result = Runner.run("git", ["credential", "fill"], input)?
+    for line in result.lines() {
+        if line.starts_with("password=") {
+            let token = line[9..line.len()].trim()
+            require(!token.is_empty() && !matches(r"[^a-zA-Z0-9_.=-]", token), "Invalid GitHub credentials")?
+            return token.clone()
+        }
+    }
+    fail Problem { message: "No GitHub credentials" }
+}
+
+/// Pipe credentials and the optional request body to curl. Never put them in argv or logs.
+priv fn request(client: Client, route: str, payload: str) -> std.json.Value
+needs { Runner } fails { Problem, std.sys.IoError } {
+    let Client { repo, token } = client
+    let config = "header = \"Authorization: Bearer $token\"\n"
+    if !payload.is_empty() {
+        config.push("header = \"Content-Type: application/json\"\n")
+        config.push("data-raw = ")
+        config.push(quote(payload))
+        config.push("\n")
+    }
+    let url = "https://api.github.com/repos/$repo$route"
+    let body = Runner.run("curl", ["--disable", "--fail", "--silent", "--max-time", "30", "--config", "-", "--url", url], config)?
+    json(body)?
+}
+
+priv fn verify_ref(client: Client, branch: str, sha: str)
+needs { Runner } fails { Problem, std.sys.IoError } {
+    let route = "/git/ref/heads"
+    for part in branch.split("/") {
+        route.push("/")
+        std.url.encode_component(mut route, part)
+    }
+    let remote = request(client, route, "")?
+    require(string_field(field(remote, "object"), "sha") == sha, "GitHub branch changed: $branch")?
+}
+
+pub fn create_pr(repo: str, rev: Revision, title: str, body: str)
+needs { Runner, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let Revision { branch, head, base, .. } = rev
+    let client = Client { repo: repo.clone(), token: credentials(repo)? }
+    verify_ref(client, branch, head)?
+    verify_ref(client, "development", base)?
+    let payload = std.json.encode(PullRequest {
+        head: branch.clone(), base: "development", title: title.clone(), body: body.clone()
+    })
+    let pr = request(client, "/pulls", payload)?
+    let url = string_field(pr, "html_url")
+    require(url.starts_with("https://github.com/$repo/pull/"), "Unknown publication result. Check existing PRs before retrying.")?
+    std.sys.Stdio.write_out("$url\n")?
+    require(string_field(field(pr, "head"), "sha") == head && string_field(field(pr, "base"), "sha") == base,
+        "PR exists but revisions changed. Recheck immediately.")?
+}

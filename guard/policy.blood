@@ -1,0 +1,42 @@
+namespace guard
+
+pub const DENIED: str = "PR_POLICY_BLOCKED - use the reviewed publication command in AGENTS.md."
+
+pub fn matches(pattern: str, text: str) -> bool {
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => { return true }
+    }
+    regex.is_match(matcher, text)
+}
+
+pub fn blocked(name: str, input: str) -> bool {
+    let tool = std.text.ascii_lower_str(name)
+    let create = r"(create|open|new)[_. -]*(a[_. -]*)?((pull|merge)[_. -]*request|pr\b|mr\b)|((pull|merge)[_. -]*request|(^|[_. -])(pr|mr))[_. -]*(create|open|new)\b"
+    if matches(create, tool) { return true }
+    if matches(r"^(read|grep|glob|list|skill|question|subagent|task|todowrite|plan|websearch)$", tool) { return false }
+
+    let text = std.text.ascii_lower_str(input).replace("\\n", " ").replace("'", "").replace("\"", "").replace("\x60", "")
+    let path = text.replace("\\", "/").replace("//", "/")
+    let protected = matches(r"/(\.codex/(pr-guard/|hooks\.json|rules/pr-guard\.rules)|opencode/(plugins/reviewed-pr-guard|opencode\.jsonc?)|\.review-skill/)|/config/hooks\.json", path)
+    if matches(r"^(write|patch|edit|apply_patch|write_to_file|replace_file_content)$", tool) { return protected }
+    if protected && matches(r"set-content|out-file|remove-item|move-item|copy-item|writefile|unlink|>", text) { return true }
+    if matches(r"\b(gh|glab|hub|az)(\.exe)?\s+([^;&|]*\s+)?((pr|mr)\s+(create|new)|pull-request\b)", text) { return true }
+    if matches(r"createpullrequest|merge_request\.create|\.create_pull\s*\(|\.pulls\.create\s*\(|pullrequestscreate\b", text) { return true }
+    if matches(r"/(pulls|merge_requests|pullrequests|pull-requests|graphql)\b", text)
+        && matches(r"\b(post|mutation)\b|--(field|raw-field|input|data)|\s-[fd]\s|\.post\(|uploadstring|body\s*[:=]", text) { return true }
+    if tool.contains("pull_request_write") && text.contains("create") { return true }
+    matches(r"github|gitlab|bitbucket|browser|playwright|puppeteer|computer_use|cua_repl|click", tool)
+        && (matches(create, text) || matches(r"/(compare|pull/new)/", text))
+}
+
+test "safe reads and guarded writes" {
+    assert !blocked("shell", "git status")
+    assert !blocked("Bash", "gh pr checks")
+    assert !blocked("shell", "review-guard publish feature/test title body")
+    assert blocked("shell", "gh pr create")
+    assert blocked("shell", "gh api repos/a/b/pulls -f title=test")
+    assert blocked("shell", "Invoke-RestMethod -Method Post https://api.github.com/repos/a/b/pulls")
+    assert blocked("github_create_pull_request", "")
+    assert blocked("shell", "git push -o merge_request.create")
+    assert blocked("browser_click", "Create pull request")
+}

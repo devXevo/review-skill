@@ -1,0 +1,66 @@
+namespace guard
+
+pub fn review_result(text: str, files: Vec<str>) fails { Problem } {
+    let last = std.json.Value.Null
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with("Tip: ") { continue }
+        let event = json(line)?
+        let kind = string_field(event, "type")
+        require(kind == "review_context" || kind == "heartbeat" || kind == "status" || kind == "complete", "Unexpected CodeRabbit event: $kind")?
+        require(!matches("error|skip|finding|warning", std.text.ascii_lower_str(string_field(event, "status"))), "CodeRabbit returned an incomplete review")?
+        require(field(event, "warnings").len() == 0 && field(event, "skippedFiles").len() == 0, "CodeRabbit reported warnings or skips")?
+        require(string_field(last, "type") != "complete", "Multiple CodeRabbit results")?
+        last = event
+    }
+    require(string_field(last, "type") == "complete" && string_field(last, "status") == "review_completed"
+        && string_field(last, "outcome") == "completed" && field(last, "findings").as_u64() == .Some(0),
+        "CodeRabbit must complete with zero findings")?
+    let reviewed = field(last, "reviewedFiles")
+    require(reviewed.is_array() && !files.is_empty(), "Empty review scope")?
+    let seen = Set.new<str>()
+    for i in 0..reviewed.len() {
+        let name = (reviewed.at(i) ?? std.json.Value.Null).as_str() ?? ""
+        let _ = seen.insert(name.replace("\\", "/"))
+    }
+    for file in files {
+        require(seen.contains(file), "CodeRabbit did not cover $file")?
+    }
+}
+
+pub fn script_names(manifest: str) -> Vec<str> fails { Problem } {
+    let scripts = field(json(manifest)?, "scripts")
+    let list: Vec<str> = []
+    for name in ["lint", "typecheck", "type-check", "type:check", "check", "test", "test:ci", "test:integration", "test:e2e", "build"] {
+        if scripts.get_view(name).is_some() {
+            require(!string_field(scripts, name).trim().is_empty(), "Empty npm script: $name")?
+            list.push(name.clone())
+        }
+    }
+    require(!list.is_empty(), "No supported checks")?
+    list
+}
+
+pub fn repository(url: str) -> str fails { Problem } {
+    let https = "https://github.com/"
+    let ssh = "git@github.com:"
+    require(url.starts_with(https) || url.starts_with(ssh), "Expected a GitHub origin")?
+    let start = if url.starts_with(https) { https.len() } else { ssh.len() }
+    let end = if url.ends_with(".git") { url.len() - 4 } else { url.len() }
+    require(end > start, "Missing GitHub repository")?
+    let name = url[start..end]
+    require(matches(r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$", name) && !name.ends_with("/.") && !name.ends_with("/.."), "Invalid GitHub repository")?
+    name.clone()
+}
+
+test "complete coverage is mandatory" {
+    let clean = "{\"type\":\"complete\",\"status\":\"review_completed\",\"findings\":0,\"reviewedFiles\":[\"a\"],\"outcome\":\"completed\"}"
+    review_result(clean, ["a"])?
+    for bad in ["", "not-json", clean.replace("completed", "skipped"), clean.replace(":0", ":1"), clean.replace("[\"a\"]", "[]"), clean.replace("\"a\"", "\"b\"")] {
+        let rejected = try { review_result(bad, ["a"])?; false } catch { Problem { .. } => true }
+        assert rejected
+    }
+    assert repository("https://github.com/example/demo.git")? == "example/demo"
+    assert repository("git@github.com:example/demo")? == "example/demo"
+    let scripts = script_names("{\"scripts\":{\"build\":\"build\",\"lint\":\"lint\",\"test\":\"test\",\"typecheck\":\"check\"}}")?
+    assert scripts == ["lint", "typecheck", "test", "build"]
+}

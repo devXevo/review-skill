@@ -6,7 +6,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node tests/setup.mjs",
-    "setup": "node setup.mjs --auto"
+    "test": "cd guard && blood check && blood lint && blood test --engine native",
+    "build": "cd guard && blood build -o review-guard.exe",
+    "setup": "npm test && npm run build && guard/review-guard.exe setup"
   }
 }

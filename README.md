@@ -1,49 +1,50 @@
-# CodeRabbit review guard
+# CodeRabbit review guard in Blood
 
-Install the same PR workflow for Codex, OpenCode v2 and T3 Code on another laptop. The installer runs locally using Node.js built-ins. It does not install software, transfer logins, change GitHub settings, push commits or open PRs.
+One native Blood executable handles installation, policy decisions, Codex and T3 hook responses, validation, and GitHub publication. OpenCode v2 registers its hooks through [a small TypeScript adapter](opencode/index.ts) that passes tool inputs to the same executable. No JavaScript runtime is needed by the native guard. npm is used as a command shortcut and to run checks in npm projects.
 
-## One-step setup for agents
+## Install on Windows x64
 
-If your task is to set up this repository, follow [AGENTS.md](AGENTS.md). Clone the linked revision in its own directory, review the installer and run this command from the clone.
+Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with Clang 16+, lld-link, the Windows SDK and MSVC Build Tools. Blood's Windows support is experimental. The regex package is pinned in [package.lock](guard/package.lock). Use a trusted checkout and initialize your T3 Antigravity profile before setup if needed.
 
-```sh
-node setup.mjs --auto
+For a new default profile with Node.js 22+ and npm installed, run from the repository root in PowerShell.
+
+```powershell
+npm run setup
 ```
 
-This tests the installer in a temporary home, previews and applies the global configuration, checks that a second run would change nothing and probes the installed handlers. It never runs a real publication. Missing T3 profiles are reported separately. A passing handler test does not establish that a client loaded the hook.
+The command tests and builds the program before installing it. To inspect planned changes first or to skip npm entirely, use the commands below. Stop on any nonzero exit.
 
-You can share this repository link with an agent. If it needs an explicit action, send **Install and verify this** with the link. Opening the page or cloning alone does not run code.
-
-## Setup
-
-Use Node.js 22 or newer, Git, npm and the authenticated CodeRabbit CLI. Use a trusted Git credential helper for GitHub HTTPS with permission to create pull requests. The publisher expects CodeRabbit at `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe` on Windows or `~/.local/bin/coderabbit` on Unix. Windows PowerShell is tested. Unix support is unverified.
-
-Initialize your T3 Antigravity profile first if you use it. To run individual steps instead of automatic setup, use these commands in the clone.
-
-```sh
-node tests/setup.mjs
-node setup.mjs --preview
-node setup.mjs --apply
-node setup.mjs --check
+```powershell
+Set-Location guard
+blood pkg fetch
+blood check
+blood lint
+blood test --engine native
+blood build -o review-guard.exe
+Set-Location ..
+.\guard\review-guard.exe preview
+.\guard\review-guard.exe setup
+.\guard\review-guard.exe check
 ```
 
-Preview is the default. The installer targets standard home directories, appends PR instructions, merges JSON hooks and backs up modified files under `~/.review-skill-backups/<timestamp>`. It stops on conflicting scripts, nonstandard home overrides or linked paths. Compare conflicts manually. No dependencies or Git repository setup are needed for the tests.
+Run setup and check from the clone root. Setup copies the executable to `~/.review-skill`, installs the skill in Codex and OpenCode, adds provider rules, and merges JSON hook settings. It verifies a repeat install would change nothing and exercises each native protocol. It does not sign in, push commits or open PRs. The host integration tests in `tests/providers.ps1` run separately in a temporary profile.
 
-**Activate Codex** by opening a fresh Codex CLI, running `/hooks` and reviewing the `Checking PR policy` entry. Trust it only after checking its command and files. A changed hook may require renewed trust. Restart OpenCode and T3 Code and start fresh threads. The file check alone does not verify trust or runtime activation.
+**Existing JavaScript installation:** Setup stops on conflicting rules or scripts. Preserve your existing files and their customizations before migrating. Remove only the old review-skill sections of Codex and OpenCode AGENTS.md, the old Codex pre-tool.mjs registration, and the old T3 t3-pr-review entry. Move the old reviewed-pr-guard plugin directory outside the active plugins folder. Keep the original publisher available until the native replacement is verified. Run preview and resolve any remaining conflicts before installing. Do not use both guards simultaneously.
 
-## Coverage
+## Verify activation
 
-- Codex uses `~/.codex/AGENTS.md`, a PreToolUse hook, command rules, the skill and the publisher in `~/.codex/pr-guard`.
-- OpenCode v2 uses `~/.config/opencode/AGENTS.md`, its own skill and publisher, and the server plugin in `plugins/reviewed-pr-guard`.
-- T3 Code uses those providers' default homes. Each existing Antigravity profile under `~/.t3/userdata/providers/antigravity` gets session instructions and a tool hook referencing the Codex files. Rerun setup after adding a profile. Antigravity hooks can affect background text generation.
-- **Use agent chat for PRs.** T3's native Create PR button uses a separate API path. Other providers, remote hosts, arbitrary scripts and browser actions can bypass local hooks. These guards are not server-side enforcement. Command matching can also block harmless quoted examples.
+- Codex uses global hook settings and command rules. Review the new executable path in `/hooks` and trust it personally. A changed hook can require renewed trust.
+- OpenCode v2 loads the adapter from its global plugins directory. The adapter requires an installed executable and rejects unavailable or invalid decisions.
+- T3 Code uses the Codex and OpenCode provider homes. The installer registers native Antigravity hooks in each existing default T3 profile. Re-run setup after creating a new profile. T3 may limit background text generation when hooks are enabled.
 
-## What happens on a PR request
+Start fresh sessions. Confirm ordinary reads work and use a harmless policy probe without opening a PR. Expect `PR_POLICY_BLOCKED`. A passing executable test alone does not prove that an agent loaded the hook. Use agent chat for PRs. T3's native PR button, custom runtimes, arbitrary scripts and other API clients may bypass local controls. Local guards can also flag harmless quoted examples.
 
-The agent must inspect the scope for secrets, check project trust, run additional required checks and push the requested feature commit to GitHub origin. The publisher runs from a clean repository root. It requires an npm package-lock and at least one supported script. It runs each available lint, typecheck, type-check, type:check, check, test, test:ci, test:integration, test:e2e and build script. Only run trusted projects. These scripts execute with your permissions.
+## Publication
 
-The publisher fetches development, computes the merge base, runs the CodeRabbit CLI on the full committed diff and requires completed coverage of every changed file with zero findings. CodeRabbit receives the diff. A blocked review or failed check stops publication. After valid fixes, commit and push again and rerun the gate. The publisher checks source and target tips and immediately opens a real GitHub PR targeting development on success. It never merges. GitHub checks triggered after opening a PR are outside this gate.
+Use only on an explicit PR request, after auditing the diff for secrets, trusting the project scripts and running any additional required project checks. Install Git, curl, a GitHub HTTPS credential helper with pull request access, and the authenticated CodeRabbit CLI in its standard user directory. The publisher expects a clean feature branch already pushed to GitHub origin. It targets development and never merges.
 
-## Removal
+The publish subcommand creates a real PR immediately on success. See [the publication rules](codex/PR.md). Supported projects have a package-lock.json and at least one of lint, typecheck, type-check, type:check, check, test, test:ci, test:integration, test:e2e or build. All present checks must pass. The CLI sends the committed diff to CodeRabbit. The guard requires every changed file to be reviewed with zero findings and verifies remote revisions again before posting. Check for existing PRs before retrying an uncertain result. CI checks triggered by PR creation run afterward.
 
-Use the installation output and backups. Remove only the added PR sections, the Codex PR hook and rule file, OpenCode guard plugin, and T3's `t3-pr-review` entries. Remove newly installed scripts and skills only if no other workflows rely on them. Preserve later edits and restart the clients.
+## Backups and removal
+
+Setup prints the backup path for each changed existing file under `~/.review-skill-backups`. Retain that output. Remove only the review guard registrations and added instruction sections, preserving later edits. Remove the OpenCode adapter, Codex command rules and installed executable only after removing their references. Keep any shared skills that other workflows use. Restart the clients.

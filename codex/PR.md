@@ -15,7 +15,7 @@
 - First verify the requested feature branch, repository, origin and final committed scope. Fetch only development, inspect the complete committed diff for secrets, and verify the repository and its npm scripts are trusted. Run all additional required project checks. Stop on failure. Push the exact feature commit to origin before publication.
 - Run from the clean repository root with the requested branch, title and description. This command performs the final CodeRabbit review and opens a real GitHub PR immediately on success. Do not duplicate a clean review.
 
-    node "$HOME/.codex/pr-guard/reviewed-pr.cjs" "feature/branch" "Title" "Description"
+    & "$HOME/.review-skill/review-guard.exe" publish "feature/branch" "Title" "Description"
 
-- Allow time for all checks and the CLI review. The command requires a GitHub origin, npm package-lock, supported checks, a complete zero-finding review covering all changed files, and unchanged source and development tips. On valid findings fix, test, commit and push the feature branch and rerun the full gate. If blocked or findings are unsupported, stop and report. Never use another publication method. Check for an existing PR before retrying an uncertain publication.
+- Allow time for all checks and the CLI review. The command requires a GitHub origin, supported checks, a complete zero-finding review covering all changed files, and unchanged source and development tips. On valid findings fix, test, commit and push the feature branch and rerun the full gate. If blocked or findings are unsupported, stop and report. Never use another publication method. Check for an existing PR before retrying an uncertain publication.
 - Report completed checks, CLI findings and PR link. Never merge.

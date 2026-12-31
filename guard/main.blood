@@ -1,0 +1,44 @@
+namespace guard
+
+priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+fails { Problem, std.sys.IoError, std.Malformed } {
+    let home = std.sys.home_dir() ?? ""
+    let mode = args.get_cloned(0) ?? ""
+    if mode == "opencode" || mode == "codex" || mode == "t3" {
+        run_hook(mode, home)?
+        return
+    }
+    require(!home.is_empty(), "Missing home directory")?
+    if mode == "publish" {
+        require(args.len() == 4, "Expected publish BRANCH TITLE BODY")?
+        provide { Local } {
+            publish(args[1], args[2], args[3])?
+        }
+        return
+    }
+    require(args.len() == 1 && (mode == "preview" || mode == "setup" || mode == "check"), "Usage: review-guard preview|setup|check")?
+    for (key, rel) in [("CODEX_HOME", ".codex"), ("OPENCODE_CONFIG_DIR", ".config/opencode"), ("XDG_CONFIG_HOME", ".config"), ("T3CODE_HOME", ".t3")] {
+        if std.sys.Env.var_non_empty(key) is .Some(dir) {
+            let expected = std.path.join(home, rel).replace("\\", "/")
+            require(std.path.normalize(dir.replace("\\", "/")) == std.path.normalize(expected), "Unsupported custom path: $key")?
+        }
+    }
+    let count = install(home, mode == "setup")?
+    std.sys.Stdio.write_out("$count file changes\n")?
+    if mode == "preview" { return }
+    if mode == "check" { require(count == 0, "Setup is incomplete")? }
+    else { require(install(home, false)? == 0, "Setup did not converge")? }
+    verify(home)?
+    std.sys.Stdio.write_out("Review hook trust in Codex /hooks. Restart the provider sessions.\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch {
+            Problem { message } => { std.sys.Stdio.eprintln(message); return 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("I/O error $kind at $path"); return 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("Expected UTF-8"); return 1 },
+        }
+    }
+    0
+}
